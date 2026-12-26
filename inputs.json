@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "os_profile": "macos-27.3-26C5035r",
+  "ipsw_build": "26C5035r",
+  "default_data_gib": 150,
+  "repositories": {
+    "UniXNU": {
+      "url": "https://github.com/UniXNU/UniXNU.git",
+      "commit": "24d4779e28a6536f18d42bdcb1ea5ce8f5a09009"
+    },
+    "UniXNU-sheng": {
+      "url": "https://github.com/UniXNU/UniXNU-sheng.git",
+      "commit": "57c106525f340cb869d4f6f98501bc7a1fcbc054"
+    },
+    "UniXNU-salami": {
+      "url": "https://github.com/justinthebergejr/UniXNU-salami.git",
+      "commit": "f99819a286433e8ae02dddc89c7e51cbbbaf8a6f"
+    },
+    "Mu-Silicium": {
+      "url": "https://github.com/Project-Silicium/Mu-Silicium.git",
+      "commit": "147965d764700d020b3b76b025573d617592dabf"
+    },
+    "Device-Binaries": {
+      "url": "https://github.com/Project-Silicium/Device-Binaries.git",
+      "commit": "f878f9911485d606060a08c098f25e8dd0de1324",
+      "sparse": "salami"
+    },
+    "UniXNU-sm8550-common": {
+      "url": "https://github.com/UniXNU/UniXNU-sm8550-common.git",
+      "commit": "507be685956d29a7e0f256f44547b732618c5375"
+    }
+  }
+}

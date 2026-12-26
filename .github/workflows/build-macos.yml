@@ -1,0 +1,291 @@
+name: OnePlus 11 macOS 27.3 (Sanitized Public CI)
+
+# Free on public GitHub repositories when using standard macos-26 runners.
+# Keep this repository strictly free of device backups, serials, ECIDs, private
+# firmware blobs, IPSWs, and personal passwords.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build scope: seed-only (fast, ~20 MB data.dbr) or full (seed + kernel + payload + UEFI + boot.img)"
+        type: choice
+        options: ["full", "seed-only"]
+        default: "full"
+      data_size_gib:
+        description: "APFS Data volume logical size in GiB (must fit inside unixnu partition after root images)"
+        type: string
+        default: "150"
+      skip_setup:
+        description: "Skip Setup Assistant and create placeholder auto-login account (change password after first login!)"
+        type: boolean
+        default: true
+      unique_chip_id:
+        description: "Optional 8-hex platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else public default 00000001)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oneplus11-macos27-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 240
+    steps:
+      - name: Checkout sanitized repo
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Privacy & safety gate
+        run: python3 repo/scripts/check-sanitized.py
+
+      - name: Read pinned source commits
+        id: pins
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          data = json.loads(Path("repo/inputs.json").read_text(encoding="utf-8"))["repositories"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, meta in data.items():
+                  out.write(f"{key.replace('-', '_')}_commit={meta['commit']}\n")
+          PY
+
+      - name: Checkout UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.pins.outputs.UniXNU_commit }}
+          path: ws/UniXNU
+          submodules: recursive
+
+      - name: Checkout UniXNU-sheng base
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ steps.pins.outputs.UniXNU_sheng_commit }}
+          path: ws/UniXNU-sheng
+          submodules: recursive
+
+      - name: Checkout UniXNU-salami (for Mu-Silicium patch)
+        uses: actions/checkout@v4
+        with:
+          repository: justinthebergejr/UniXNU-salami
+          ref: ${{ steps.pins.outputs.UniXNU_salami_commit }}
+          path: ws/UniXNU-salami
+          submodules: false
+
+      - name: Checkout Mu-Silicium (salami UEFI)
+        uses: actions/checkout@v4
+        with:
+          repository: Project-Silicium/Mu-Silicium
+          ref: ${{ steps.pins.outputs.Mu_Silicium_commit }}
+          path: ws/Mu-Silicium
+          submodules: false
+
+      - name: Checkout Mu-Silicium salami submodules and Device-Binaries
+        if: inputs.mode == 'full'
+        run: |
+          set -euo pipefail
+          git -C ws/Mu-Silicium submodule update --init --depth 1 --jobs 3 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git init -q ws/Mu-Silicium/Binaries
+          git -C ws/Mu-Silicium/Binaries remote add origin https://github.com/Project-Silicium/Device-Binaries.git
+          git -C ws/Mu-Silicium/Binaries sparse-checkout init --cone
+          git -C ws/Mu-Silicium/Binaries sparse-checkout set salami
+          git -C ws/Mu-Silicium/Binaries fetch --depth 1 --filter=blob:none origin "${{ steps.pins.outputs.Device_Binaries_commit }}"
+          git -C ws/Mu-Silicium/Binaries checkout --detach "${{ steps.pins.outputs.Device_Binaries_commit }}"
+
+      - name: Checkout NativeMetal
+        if: inputs.mode == 'full'
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          path: ws/NativeMetal
+
+      - name: Apply sanitized salami overlay
+        run: |
+          python3 repo/scripts/apply-overlay.py \
+            --workspace ws \
+            --overlay repo/overlay \
+            --inputs repo/inputs.json
+
+      - name: Select Xcode 26.x
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-version
+
+      - name: Install build tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/ws/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/ws/NativeMetal" >> "$GITHUB_ENV"
+          if [ -f "ws/NativeMetal/rust-toolchain.toml" ]; then
+            RUST_CHANNEL=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          print(tomllib.loads(Path("ws/NativeMetal/rust-toolchain.toml").read_text()).get("toolchain", {}).get("channel", "stable"))
+          PY
+            )
+            rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+            rustup default "$RUST_CHANNEL"
+          fi
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
+          done
+
+      - name: Validate identity & size inputs
+        id: cfg
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]] || { echo "unique_chip_id must be 8 hex digits" >&2; exit 1; }
+          [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]] || { echo "data_size_gib must be a positive integer" >&2; exit 1; }
+          if [ "$INPUT_DATA_GIB" -gt 155 ]; then
+            echo "data_size_gib=${INPUT_DATA_GIB} exceeds safe limit for 172.81 GiB unixnu partition (max 155)" >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
+            echo "::notice::Using public placeholder platform seed 00000001."
+          fi
+          echo "seed=$(echo "$SEED" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "data_gib=$INPUT_DATA_GIB" >> "$GITHUB_OUTPUT"
+
+      - name: Build reusable APFS Data seed (seed-only mode)
+        if: inputs.mode == 'seed-only'
+        env:
+          DATA_GIB: ${{ steps.cfg.outputs.data_gib }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+          LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd ws/UniXNU
+          python3 unixnu defconfig salami_macos_defconfig -D ../device --os macos-27
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from unixnu import cli
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          args = cli.parser().parse_args(["ipsw", "info", "-D", "../device", "--os", "macos-27"])
+          ctx = Context(args)
+          os_dmg = Ipsw(ctx).disk_image("OS")
+          out_dir = Path("out/seed")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          seed = out_dir / "data.dbr"
+          cmd = ["sudo", sys.executable, "scripts/make-macos-data-seed.py", str(os_dmg), str(seed), "--gib", os.environ["DATA_GIB"]]
+          payload = None
+          if os.environ.get("SKIP_SETUP") == "true":
+              pw = os.environ.get("LAB_PASSWORD") or "password"
+              if not os.environ.get("LAB_PASSWORD"):
+                  print("::warning::Using public default password 'password' for user 'unixnu'. Change it after first login!")
+              cmd.extend(["--skip-setup", "--user-stdin", "--auto-login"])
+              payload = json.dumps({"name": "unixnu", "password": pw}) + "\n"
+          subprocess.run(cmd, input=payload, text=True, check=True)
+          print(f"seed ready: {seed} ({seed.stat().st_size} bytes)")
+          PY
+
+      - name: Copy seed artifact (seed-only)
+        if: inputs.mode == 'seed-only'
+        run: |
+          mkdir -p artifacts
+          cp ws/UniXNU/out/seed/data.dbr artifacts/data.dbr
+          shasum -a 256 artifacts/data.dbr > artifacts/data.dbr.sha256
+
+      - name: Build full macOS 27.3 artifacts (kernel + payload + UEFI + boot.img)
+        if: inputs.mode == 'full'
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.cfg.outputs.seed }}
+          UNIXNU_DATA_GIB: ${{ steps.cfg.outputs.data_gib }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
+            export UNIXNU_LAB_PASSWORD="password"
+            echo "::warning::UNIXNU_LAB_PASSWORD unset; using public default 'password' for user 'unixnu'. Change it immediately after first login!"
+          fi
+          if [ "$SKIP_SETUP" = "true" ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("ws/device/board.toml")
+          t = p.read_text(encoding="utf-8")
+          t = t.replace('skip_setup = false\nboot_shims = true', 'skip_setup = true\nboot_shims = true', 1)
+          p.write_text(t, encoding="utf-8")
+          PY
+          fi
+          cd ws/UniXNU
+          python3 unixnu defconfig salami_macos_defconfig -D ../device --os macos-27
+          python3 unixnu fetch -D ../device --os macos-27
+          python3 unixnu status -D ../device --os macos-27 --json > ../../build-status.json
+          python3 unixnu build kernel payload firmware -D ../device --os macos-27 \
+            --uefi ../Mu-Silicium --edk2 ../Mu-Silicium/Mu_Basecore --init-data -j 3
+          python3 unixnu bootimg -D ../device --os macos-27 \
+            --uefi ../Mu-Silicium \
+            --dtb ../device/out/salami/firmware.dtb
+          mkdir -p ../../artifacts
+          OUT="out/salami/macos-27.3-26C5035r/salami_macos"
+          for f in \
+            "$OUT/runtime/data.dbr" \
+            "$OUT/runtime/inputs.json" \
+            "$OUT/kernel/kernel.macho" \
+            "$OUT/payload/payload.img" \
+            "$OUT/boot/boot.img" \
+            "../Mu-Silicium/Build/salamiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" \
+            "../../build-status.json"; do
+            [ -f "$f" ] && cp "$f" ../../artifacts/ || echo "optional missing: $f"
+          done
+          (cd ../../artifacts && shasum -a 256 * > SHA256SUMS.txt)
+          ls -lh ../../artifacts
+
+      - name: Upload small build artifacts (no 16 GiB OS image)
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneplus11-macos27-${{ inputs.mode }}
+          retention-days: 3
+          if-no-files-found: error
+          path: artifacts/*
