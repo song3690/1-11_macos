@@ -75,6 +75,7 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--in-place", action="store_true", help="Apply overlay directly onto workspace/UniXNU-sheng (keeps .git and submodules intact for unixnu fetch)")
     args = parser.parse_args()
 
     ws = args.workspace.resolve()
@@ -89,14 +90,22 @@ def main() -> None:
         print(f"pin OK: {name} @ {actual[:12]}")
 
     device = ws / "device"
-    if device.exists():
-        shutil.rmtree(device)
-    shutil.copytree(
-        ws / "UniXNU-sheng",
-        device,
-        ignore=shutil.ignore_patterns(".git", ".github", ".cache", "out", "__pycache__", "local.toml", "reports", "assets"),
-    )
-    shutil.copytree(args.overlay.resolve(), device, dirs_exist_ok=True)
+    if args.in_place:
+        shutil.copytree(args.overlay.resolve(), ws / "UniXNU-sheng", dirs_exist_ok=True)
+        if device.is_symlink() or device.is_file():
+            device.unlink()
+        elif device.exists():
+            shutil.rmtree(device)
+        device.symlink_to("UniXNU-sheng")
+    else:
+        if device.exists():
+            shutil.rmtree(device)
+        shutil.copytree(
+            ws / "UniXNU-sheng",
+            device,
+            ignore=shutil.ignore_patterns(".git", ".github", ".cache", "out", "__pycache__", "local.toml", "reports", "assets"),
+        )
+        shutil.copytree(args.overlay.resolve(), device, dirs_exist_ok=True)
 
     # Generate sanitized firmware.dtb from public Mu-Silicium salami.dtb.
     dtb_src = ws / "Mu-Silicium/Resources/DTBs/salami.dtb"
