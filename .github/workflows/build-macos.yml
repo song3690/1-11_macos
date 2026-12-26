@@ -271,11 +271,8 @@ jobs:
           python3 unixnu defconfig salami_macos_defconfig -D ../device --os macos-27
           python3 unixnu fetch -D ../device --os macos-27
           python3 unixnu status -D ../device --os macos-27 --json > ../../build-status.json
-          python3 unixnu build kernel payload firmware -D ../device --os macos-27 \
-            --uefi ../Mu-Silicium --edk2 ../Mu-Silicium/Mu_Basecore --init-data -j 3
-          python3 unixnu bootimg -D ../device --os macos-27 \
-            --uefi ../Mu-Silicium \
-            --dtb ../device/out/salami/firmware.dtb
+          python3 unixnu build kernel payload -D ../device --os macos-27 \
+            --uefi ../Mu-Silicium --init-data -j 3
           mkdir -p ../../artifacts
           OUT="out/salami/macos-27.3-26C5035r/salami_macos"
           for f in \
@@ -283,8 +280,10 @@ jobs:
             "$OUT/runtime/inputs.json" \
             "$OUT/kernel/kernel.macho" \
             "$OUT/payload/payload.img" \
-            "$OUT/boot/boot.img" \
-            "../Mu-Silicium/Build/salamiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" \
+            "$OUT/payload/stage/EFI/UniXNU/Payloads/kernel.macho.trustcache" \
+            "$OUT/payload/stage/EFI/UniXNU/Payloads/kernel.macho.gpuaddon" \
+            "$OUT/payload/stage/EFI/UniXNU/Payloads/kernel.macho.adt" \
+            "$OUT/payload/stage/EFI/UniXNU/Payloads/kernel.macho.vroot" \
             "../../build-status.json"; do
             [ -f "$f" ] && cp "$f" ../../artifacts/ || echo "optional missing: $f"
           done
