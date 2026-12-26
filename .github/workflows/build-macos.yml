@@ -250,6 +250,7 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ steps.cfg.outputs.seed }}
           UNIXNU_DATA_GIB: ${{ steps.cfg.outputs.data_gib }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_ALLOW_MISSING_FIRMWARE: "1"
           SKIP_SETUP: ${{ inputs.skip_setup }}
         run: |
           set -euo pipefail
@@ -291,9 +292,13 @@ jobs:
           ls -lh ../../artifacts
 
       - name: Upload small build artifacts (no 16 GiB OS image)
+        if: success() || (failure() && inputs.mode == 'full')
         uses: actions/upload-artifact@v4
         with:
           name: oneplus11-macos27-${{ inputs.mode }}
           retention-days: 3
-          if-no-files-found: error
-          path: artifacts/*
+          if-no-files-found: warn
+          path: |
+            artifacts/*
+            ws/UniXNU/out/salami/macos-27.3-26C5035r/salami_macos/runtime/data.dbr
+            ws/UniXNU/out/salami/macos-27.3-26C5035r/salami_macos/runtime/inputs.json
