@@ -162,6 +162,7 @@ jobs:
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/ws/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/ws/NativeMetal" >> "$GITHUB_ENV"
+          RUST_CHANNEL="stable"
           if [ -f "ws/NativeMetal/rust-toolchain.toml" ]; then
             RUST_CHANNEL=$(python3 - <<'PY'
           import tomllib
@@ -169,9 +170,14 @@ jobs:
           print(tomllib.loads(Path("ws/NativeMetal/rust-toolchain.toml").read_text()).get("toolchain", {}).get("channel", "stable"))
           PY
             )
-            rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
-            rustup default "$RUST_CHANNEL"
           fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+          rustup component add rust-src
+          if rustup toolchain list | grep -q '^1.98.0'; then
+            rustup component add --toolchain 1.98.0 rust-src
+          fi
+          rustup component list --installed | grep -q '^rust-src' || { echo "rust-src missing!" >&2; exit 1; }
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
           done
