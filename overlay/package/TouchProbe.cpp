@@ -31,6 +31,7 @@ extern "C" {
 #include "QcomRpmh.h"
 #include "TouchBoard.h"
 #include "TouchTrace.h"
+#include "TouchDiagExport.h"
 #include "SmmuBypass.h"
 }
 
@@ -63,6 +64,14 @@ volatile uint32_t native_touch_irq_stats[4];
 // S3910 loop: [0] reads, [1] contact reports, [2] other reports, [3] restarts recovered, [4] transport/protocol failures,
 // [5] last failure code, [6] ATTN wait ms at start, [7] reported maxima x << 16 | y
 volatile uint32_t native_touch_s3910[8];
+// Stubs for sheng-only diagnostics/callbacks referenced by macOS 27.3 BootDiagExport / KeyboardProbe / ShengBattery / ShengDisplayStandby.
+struct sheng_touch_snapshot native_touch_snapshot;
+volatile uint32_t native_touch_snapshot_request;
+volatile uint32_t native_touch_snapshot_seq;
+volatile uint32_t native_touch_wake_diag[6];
+void sheng_touch_charger_changed(int) {}
+void sheng_touch_lid_changed(void) {}
+void sheng_touch_post_display_wake(void) {}
 }
 
 // x, y, width, height, panel width, panel height of the display window (all zero: the whole panel), set by the kernel at boot.
