@@ -263,13 +263,103 @@ jobs:
           from pathlib import Path
           p = Path("ws/device/board.toml")
           t = p.read_text(encoding="utf-8")
-          t = t.replace('skip_setup = false\nboot_shims = true', 'skip_setup = true\nboot_shims = true', 1)
+          old = 'skip_setup = false\nboot_shims = true'
+          assert old in t, "skip_setup marker not found in board.toml"
+          t = t.replace(old, 'skip_setup = true\nboot_shims = true', 1)
           p.write_text(t, encoding="utf-8")
           PY
           fi
           cd ws/UniXNU
           python3 unixnu defconfig salami_macos_defconfig -D ../device --os macos-27
           python3 unixnu fetch -D ../device --os macos-27
+          # Inspect available USB Ethernet / CDC-ECM / Realtek RTL8153 kexts and append present ones to profile roots.
+          python3 - <<'PY'
+          import plistlib, re, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from unixnu import cli
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          args = cli.parser().parse_args(["ipsw", "info", "-D", "../device", "--os", "macos-27"])
+          ctx = Context(args)
+          os_dmg = Ipsw(ctx).disk_image("OS")
+          print(f"Checking USB Ethernet kexts inside {os_dmg}")
+          candidates = [
+              "com.apple.driver.usb.networking",
+              "com.apple.driver.usb.cdc",
+              "com.apple.driver.usb.cdc.ecm",
+              "com.apple.driver.usb.cdc.ncm",
+              "com.apple.driver.usb.ethernet.asix",
+              "com.apple.driver.usb.realtek8153patcher",
+              "com.apple.driver.AppleUSBECM",
+              "com.apple.driver.AppleUSBNCM",
+              "com.apple.driver.AppleUSBRealtek8153Patcher",
+          ]
+          found = set()
+          mnt = None
+          try:
+              out = subprocess.check_output(["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", str(os_dmg)])
+              pl = plistlib.loads(out)
+              for ent in pl.get("system-entities", []):
+                  if ent.get("mount-point"):
+                      mnt = Path(ent["mount-point"])
+                      break
+              if mnt:
+                  sle = mnt / "System/Library/Extensions"
+                  dexts = mnt / "System/Library/DriverExtensions"
+                  print("DriverExtensions matching ECM/NCM/Ethernet/Realtek:")
+                  if dexts.is_dir():
+                      for p in sorted(dexts.iterdir()):
+                          if re.search(r"ecm|ncm|eth|net|realtek|815|asix|usb", p.name, re.I):
+                              print("  DEXT:", p.name)
+                  print("SLE kexts matching usb/ecm/ncm/realtek/815/asix/eth:")
+                  if sle.is_dir():
+                      for p in sorted(sle.glob("*.kext")):
+                          if re.search(r"ecm|ncm|eth|realtek|815|asix|usb.*net|cdc", p.name, re.I):
+                              print("  KEXT:", p.name)
+                          info = p / "Contents/Info.plist"
+                          if info.is_file():
+                              try:
+                                  bid = plistlib.loads(info.read_bytes()).get("CFBundleIdentifier", "")
+                                  if bid in candidates:
+                                      found.add(bid)
+                                      print("  MATCH:", bid, "->", p.name)
+                              except Exception:
+                                  pass
+                          plugins = p / "Contents/PlugIns"
+                          if plugins.is_dir():
+                              for sp in sorted(plugins.glob("*.kext")):
+                                  sinfo = sp / "Contents/Info.plist"
+                                  if sinfo.is_file():
+                                      try:
+                                          bid = plistlib.loads(sinfo.read_bytes()).get("CFBundleIdentifier", "")
+                                          if bid in candidates:
+                                              found.add(bid)
+                                              print("  MATCH(PlugIn):", bid, "->", sp.name)
+                                      except Exception:
+                                          pass
+          except Exception as exc:
+              print(f"::warning::USB Ethernet kext scan skipped: {exc}")
+          finally:
+              if mnt:
+                  subprocess.run(["hdiutil", "detach", str(mnt)], check=False)
+          if found:
+              prof = Path("profiles/os/macos-27.3-26C5035r/profile.toml")
+              text = prof.read_text(encoding="utf-8")
+              m = re.search(r'("roots"\s*=\s*\[)([^\]]*)(\])', text)
+              assert m, "roots array not found in profile.toml"
+              existing = set(re.findall(r'"([^"]+)"', m.group(2)))
+              to_add = [c for c in candidates if c in found and c not in existing]
+              if to_add:
+                  addition = "".join(f', "{c}"' for c in to_add)
+                  text = text[:m.start(2)] + m.group(2) + addition + text[m.end(2):]
+                  prof.write_text(text, encoding="utf-8")
+                  print("Added USB Ethernet roots:", to_add)
+              else:
+                  print("No new USB Ethernet roots needed.")
+          else:
+              print("::notice::No matching standalone SLE USB Ethernet kexts found; check DEXT list in logs.")
+          PY
           python3 unixnu status -D ../device --os macos-27 --json > ../../build-status.json
           python3 unixnu build kernel payload -D ../device --os macos-27 \
             --uefi ../Mu-Silicium --init-data -j 3
