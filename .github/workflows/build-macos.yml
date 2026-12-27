@@ -294,8 +294,12 @@ jobs:
               "com.apple.driver.AppleUSBECM",
               "com.apple.driver.AppleUSBNCM",
               "com.apple.driver.AppleUSBRealtek8153Patcher",
+              "com.apple.iokit.IOSkywalkFamily",
+              "com.apple.driver.driverkit.networking",
+              "com.apple.iokit.IOUserNetworkEthernet",
           ]
           found = set()
+          dext_kernel_deps = []
           mnt = None
           try:
               out = subprocess.check_output(["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", str(os_dmg)])
@@ -312,18 +316,36 @@ jobs:
                       for p in sorted(dexts.iterdir()):
                           if re.search(r"ecm|ncm|eth|net|realtek|815|asix|usb", p.name, re.I):
                               print("  DEXT:", p.name)
-                  print("SLE kexts matching usb/ecm/ncm/realtek/815/asix/eth:")
+                              dinfo = p / "Info.plist"
+                              if dinfo.is_file() and re.search(r"ecm|ncm|realtek|eth", p.name, re.I):
+                                  try:
+                                      dp = plistlib.loads(dinfo.read_bytes())
+                                      print("    OSBundleLibraries:", dp.get("OSBundleLibraries"))
+                                      for pk, pv in (dp.get("IOKitPersonalities") or {}).items():
+                                          if isinstance(pv, dict):
+                                              kdep = pv.get("CFBundleIdentifierKernel")
+                                              print(f"    DEXT_PERS {pk}: score={pv.get('IOProbeScore')} kernel={kdep} class={pv.get('IOClass')} match={pv.get('IOProviderClass')}")
+                                              if kdep and kdep not in dext_kernel_deps:
+                                                  dext_kernel_deps.append(kdep)
+                                  except Exception as dexc:
+                                      print(f"    DEXT plist err: {dexc}")
+                  print("SLE kexts matching usb/ecm/ncm/realtek/815/asix/eth/skywalk/driverkit:")
                   if sle.is_dir():
                       for p in sorted(sle.glob("*.kext")):
-                          if re.search(r"ecm|ncm|eth|realtek|815|asix|usb.*net|cdc", p.name, re.I):
+                          if re.search(r"ecm|ncm|eth|realtek|815|asix|usb.*net|cdc|skywalk|driverkit", p.name, re.I):
                               print("  KEXT:", p.name)
                           info = p / "Contents/Info.plist"
                           if info.is_file():
                               try:
-                                  bid = plistlib.loads(info.read_bytes()).get("CFBundleIdentifier", "")
-                                  if bid in candidates:
+                                  kp = plistlib.loads(info.read_bytes())
+                                  bid = kp.get("CFBundleIdentifier", "")
+                                  if bid in candidates or bid in dext_kernel_deps:
                                       found.add(bid)
                                       print("  MATCH:", bid, "->", p.name)
+                                      if re.search(r"ecm|ncm|realtek", bid, re.I):
+                                          for pk, pv in (kp.get("IOKitPersonalities") or {}).items():
+                                              if isinstance(pv, dict):
+                                                  print(f"    KEXT_PERS {pk}: score={pv.get('IOProbeScore')} class={pv.get('IOClass')} match={pv.get('IOProviderClass')}")
                               except Exception:
                                   pass
                           plugins = p / "Contents/PlugIns"
@@ -332,10 +354,15 @@ jobs:
                                   sinfo = sp / "Contents/Info.plist"
                                   if sinfo.is_file():
                                       try:
-                                          bid = plistlib.loads(sinfo.read_bytes()).get("CFBundleIdentifier", "")
-                                          if bid in candidates:
+                                          kp = plistlib.loads(sinfo.read_bytes())
+                                          bid = kp.get("CFBundleIdentifier", "")
+                                          if bid in candidates or bid in dext_kernel_deps:
                                               found.add(bid)
                                               print("  MATCH(PlugIn):", bid, "->", sp.name)
+                                              if re.search(r"ecm|ncm|realtek", bid, re.I):
+                                                  for pk, pv in (kp.get("IOKitPersonalities") or {}).items():
+                                                      if isinstance(pv, dict):
+                                                          print(f"    PLUGIN_PERS {pk}: score={pv.get('IOProbeScore')} class={pv.get('IOClass')} match={pv.get('IOProviderClass')}")
                                       except Exception:
                                           pass
           except Exception as exc:
@@ -343,20 +370,22 @@ jobs:
           finally:
               if mnt:
                   subprocess.run(["hdiutil", "detach", str(mnt)], check=False)
+          print("DEXT CFBundleIdentifierKernel deps:", dext_kernel_deps)
+          ordered = candidates + [d for d in dext_kernel_deps if d not in candidates]
           if found:
               prof = Path("profiles/os/macos-27.3-26C5035r/profile.toml")
               text = prof.read_text(encoding="utf-8")
               m = re.search(r'("roots"\s*=\s*\[)([^\]]*)(\])', text)
               assert m, "roots array not found in profile.toml"
               existing = set(re.findall(r'"([^"]+)"', m.group(2)))
-              to_add = [c for c in candidates if c in found and c not in existing]
+              to_add = [c for c in ordered if c in found and c not in existing]
               if to_add:
                   addition = "".join(f', "{c}"' for c in to_add)
                   text = text[:m.start(2)] + m.group(2) + addition + text[m.end(2):]
                   prof.write_text(text, encoding="utf-8")
-                  print("Added USB Ethernet roots:", to_add)
+                  print("Added USB Ethernet/Skywalk roots:", to_add)
               else:
-                  print("No new USB Ethernet roots needed.")
+                  print("No new USB Ethernet/Skywalk roots needed.")
           else:
               print("::notice::No matching standalone SLE USB Ethernet kexts found; check DEXT list in logs.")
           PY

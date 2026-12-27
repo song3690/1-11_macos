@@ -118,6 +118,45 @@ def main() -> None:
     patch = ws / "UniXNU-salami/firmware/mu-silicium-salami.patch"
     apply_patch_if_needed(ws / "Mu-Silicium", patch)
 
+    # Switch UniXNU's source-driver build and macOS 27.3 link list from Xiaomi Novatek (SPI)
+    # to OnePlus 11 Synaptics S3908/S3910 (TouchComm v1/v2 over I2C, firmware lives in flash).
+    sd = ws / "UniXNU/scripts/build-sheng-source-drivers.py"
+    sd_text = sd.read_text(encoding="utf-8")
+    if "S3910.c" not in sd_text:
+        old_nvt_block = """        'ShengInputTransport': [(device / 'package/TouchProbe.cpp', [
+            '-I', str(ROOT / 'drivers/QcomGeniSpi'), '-I', str(device / 'drivers/ShengNovatekTouch')]),
+            (device / 'package/ButtonProbe.cpp', []),
+            (ROOT / 'drivers/QcomGeniSpi/GeniSpi.c', []),
+            (device / 'drivers/ShengNovatekTouch/NvtProtocol.c', []),
+            (device / 'drivers/ShengNovatekTouch/NvtTouchCore.c', []),
+            (firmware_source, [])],"""
+        new_s3910_block = """        'ShengInputTransport': [(device / 'package/TouchProbe.cpp', [
+            '-I', str(ROOT / 'drivers/QcomGeniSpi')]),
+            (device / 'package/ButtonProbe.cpp', []),
+            (ROOT / 'drivers/QcomGeniSpi/GeniSpi.c', []),
+            (device / 'package/S3910.c', [])],"""
+        assert old_nvt_block in sd_text, "ShengInputTransport Novatek block not found"
+        old_fw_report = "touch_firmware=dict(path=str(firmware), sha256=sha(firmware), size=len(data)),"
+        assert old_fw_report in sd_text, "touch_firmware report line not found"
+        sd_text = sd_text.replace(old_nvt_block, new_s3910_block, 1)
+        sd_text = sd_text.replace(old_fw_report, "touch_firmware=dict(kind='synaptics-s3908-flash'),", 1)
+        sd.write_text(sd_text, encoding="utf-8")
+        print("patched: build-sheng-source-drivers.py -> Synaptics S3910/S3908")
+    else:
+        print("already patched: build-sheng-source-drivers.py")
+
+    gop = ws / "UniXNU-sheng/scripts/build-gop-legacy-display-27.py"
+    gop_text = gop.read_text(encoding="utf-8")
+    old_link = "[SRC / (stem + '.o') for stem in ('TouchProbe', 'ButtonProbe', 'GeniSpi', 'NvtProtocol', 'NvtTouchCore', 'NvtFirmware')]"
+    new_link = "[SRC / (stem + '.o') for stem in ('TouchProbe', 'ButtonProbe', 'GeniSpi', 'S3910')]"
+    if new_link not in gop_text:
+        assert old_link in gop_text, "Novatek link list not found in build-gop-legacy-display-27.py"
+        gop_text = gop_text.replace(old_link, new_link, 1)
+        gop.write_text(gop_text, encoding="utf-8")
+        print("patched: build-gop-legacy-display-27.py -> Synaptics S3910/S3908")
+    else:
+        print("already patched: build-gop-legacy-display-27.py")
+
 
 if __name__ == "__main__":
     main()
